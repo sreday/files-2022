@@ -13,6 +13,7 @@ env:
   SOURCE: sreday/sreday
 permissions:
   contents: write
+  actions: write   # the last step keeps this schedule switched on
 concurrency:
   group: sync
   cancel-in-progress: false
@@ -81,3 +82,10 @@ jobs:
           if git diff --cached --quiet; then echo "Nothing new"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Files synced from $SOURCE"
           git push -q origin gh-pages
+      # GitHub switches a schedule off after 60 days without activity in a repository. A finished year is quiet for
+      # longer than that, so each run asks GitHub to keep this workflow switched on (which restarts the count).
+      - name: Keep the schedule switched on
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sync.yml/enable" && echo "Schedule kept on" || echo "Could not confirm the schedule"
