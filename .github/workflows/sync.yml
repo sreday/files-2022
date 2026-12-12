@@ -1,0 +1,67 @@
+name: Sync decks
+# Copies this year's slide decks from the website repository into the gh-pages branch of this repository,
+# which GitHub Pages serves. The year comes from the repository name (files-2026 -> 2026).
+# Additive: a deck that was published stays, also when the website drops or replaces it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 1,7,13,19 * * *'
+env:
+  SOURCE: sreday/sreday
+permissions:
+  contents: write
+concurrency:
+  group: sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: This year's decks from the website repository
+        run: |
+          year="${GITHUB_REPOSITORY##*-}"
+          echo "YEAR=$year" >> $GITHUB_ENV
+          git clone -q --depth 1 --filter=blob:none --sparse "https://github.com/$SOURCE.git" src
+          git -C src sparse-checkout set --no-cone "/$year-*/slides/" "/past/$year-*/slides/"
+      - name: The published branch
+        run: |
+          git clone -q --depth 1 --branch gh-pages "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" site \
+            || { mkdir site && git -C site init -q -b gh-pages && git -C site remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"; }
+      - name: Copy and list
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, json, os, shutil
+          year = os.environ['YEAR']
+          added = 0
+          for src in sorted(glob.glob('src/%s-*/slides/*.pdf' % year) + glob.glob('src/past/%s-*/slides/*.pdf' % year)):
+              parts = src.split('/')
+              dst = os.path.join('site', parts[-3], 'slides', parts[-1])
+              data = open(src, 'rb').read()
+              if os.path.exists(dst) and open(dst, 'rb').read() == data:
+                  continue
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copyfile(src, dst)
+              added += 1
+          files = {}
+          for root, _, names in os.walk('site'):
+              if '.git' in root.split(os.sep):
+                  continue
+              for name in names:
+                  if name.lower().endswith('.pdf'):
+                      p = os.path.join(root, name)
+                      files[os.path.relpath(p, 'site').replace(os.sep, '/')] = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+          json.dump({'year': year, 'files': files}, open('site/manifest.json', 'w'), indent=0, sort_keys=True)
+          open('site/.nojekyll', 'w').close()
+          open('site/index.html', 'w').write('<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>Slide decks</title><p>Slide decks of %s events. <a href="https://sreday.com/">sreday.com</a></p>' % year)
+          print('%d decks in all, %d new or changed' % (len(files), added))
+          PY
+      - name: Publish
+        run: |
+          cd site
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing new"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Decks synced from $SOURCE"
+          git push -q origin gh-pages
